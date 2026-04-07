@@ -127,6 +127,7 @@ export default function App() {
       img: '',
       kmTotal: 0,
       hotel: '',
+      nightCost: 0,
       activities: [],
       pois: [],
     }
@@ -229,6 +230,23 @@ export default function App() {
   const haltes = trip.steps.filter((s) => s.type === 'halte').length
   const visites = trip.steps.filter((s) => s.type === 'visite').length
 
+  // ── Cost calculations ──
+  const maxKmTotal = Math.max(...trip.steps.map((s) => s.kmTotal || 0), 0)
+  const fuelCostTotal = (trip.fuelPrice > 0 && trip.fuelConsumption > 0 && maxKmTotal > 0)
+    ? maxKmTotal * (trip.fuelConsumption / 100) * trip.fuelPrice
+    : 0
+  const accommodationCost = trip.steps
+    .filter((s) => s.type === 'nuitee')
+    .reduce((sum, s) => sum + (parseFloat(s.nightCost) || 0), 0)
+
+  // ── Sort steps by date ──
+  const sortByDate = () => {
+    setTrip((t) => ({
+      ...t,
+      steps: [...t.steps].sort((a, b) => (a.date || '').localeCompare(b.date || '')),
+    }))
+  }
+
   return (
     <div style={{ width: '100vw', height: '100vh', display: 'flex', fontFamily: "'Jost', system-ui, sans-serif", background: C.bg, color: C.text, overflow: 'hidden' }}>
 
@@ -301,6 +319,44 @@ export default function App() {
             {sidebarTab === 'settings' && (
               <>
                 <TripSettings trip={trip} onChange={setTrip} />
+
+                {/* Cost summary */}
+                {(fuelCostTotal > 0 || accommodationCost > 0) && (
+                  <div style={{
+                    marginTop: 12, padding: '12px 14px',
+                    background: C.accentGlow, borderRadius: 6,
+                    border: '1px solid rgba(91,155,213,0.2)',
+                    display: 'flex', flexDirection: 'column', gap: 6,
+                  }}>
+                    <div style={{ fontSize: 10, letterSpacing: '0.12em', textTransform: 'uppercase', color: C.textDim, fontWeight: 200 }}>
+                      Estimation des coûts
+                    </div>
+                    {fuelCostTotal > 0 && (
+                      <div style={{ fontSize: 12, color: C.text }}>
+                        ⛽ Carburant : <span style={{ color: C.accent, fontWeight: 400 }}>{fuelCostTotal.toFixed(2)} €</span>
+                        <span style={{ fontSize: 10, color: C.textDim, marginLeft: 6 }}>
+                          ({maxKmTotal} km · {trip.fuelConsumption} L/100 · {trip.fuelPrice} €/L)
+                        </span>
+                      </div>
+                    )}
+                    {accommodationCost > 0 && (
+                      <div style={{ fontSize: 12, color: C.text }}>
+                        🏨 Hébergement : <span style={{ color: C.nuitee, fontWeight: 400 }}>{accommodationCost.toFixed(2)} €</span>
+                        <span style={{ fontSize: 10, color: C.textDim, marginLeft: 6 }}>
+                          ({nuitees} nuit{nuitees > 1 ? 's' : ''})
+                        </span>
+                      </div>
+                    )}
+                    {fuelCostTotal > 0 && accommodationCost > 0 && (
+                      <div style={{
+                        fontSize: 13, color: C.text, fontWeight: 400,
+                        paddingTop: 6, borderTop: '1px solid rgba(91,155,213,0.2)',
+                      }}>
+                        Total estimé : <span style={{ color: C.accent }}>{(fuelCostTotal + accommodationCost).toFixed(2)} €</span>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div style={{
                   display: 'flex', flexDirection: 'column', gap: 8,
@@ -390,18 +446,32 @@ export default function App() {
                 ) : (
                   /* Step list */
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                    {trip.steps.map((s) => (
-                      <StepCard
-                        key={s.id}
-                        step={s}
-                        isActive={s.id === activeStepId}
-                        onClick={() => setActiveStepId(s.id === activeStepId ? null : s.id)}
-                        onEdit={() => {
-                          setEditingStepId(s.id)
-                          setActiveStepId(s.id)
-                        }}
-                      />
-                    ))}
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '6px 0 2px' }}>
+                      <Btn small variant="ghost" onClick={sortByDate} style={{ fontSize: 10 }}>
+                        📅 Trier par date
+                      </Btn>
+                    </div>
+                    {trip.steps.map((s, idx) => {
+                      const prevKm = idx > 0 ? (trip.steps[idx - 1].kmTotal || 0) : 0
+                      const segKm = (s.kmTotal || 0) - prevKm
+                      const segFuelCost = (trip.fuelPrice > 0 && trip.fuelConsumption > 0 && segKm > 0)
+                        ? (segKm * (trip.fuelConsumption / 100) * trip.fuelPrice).toFixed(2)
+                        : null
+                      return (
+                        <StepCard
+                          key={s.id}
+                          step={s}
+                          isActive={s.id === activeStepId}
+                          segmentKm={segKm > 0 ? segKm : null}
+                          segmentFuelCost={segFuelCost}
+                          onClick={() => setActiveStepId(s.id === activeStepId ? null : s.id)}
+                          onEdit={() => {
+                            setEditingStepId(s.id)
+                            setActiveStepId(s.id)
+                          }}
+                        />
+                      )
+                    })}
                     <div style={{ padding: '14px 0' }}>
                       <Btn onClick={addStep} style={{ width: '100%', justifyContent: 'center' }}>
                         <IconPlus /> Ajouter une étape
@@ -460,7 +530,7 @@ export default function App() {
                   {activeStep.kmTotal > 0 ? `${activeStep.kmTotal.toLocaleString('fr-FR')} km` : '—'}
                 </div>
                 <div style={{ fontSize: 8, letterSpacing: '0.18em', textTransform: 'uppercase', color: C.textVDim, fontWeight: 200 }}>
-                  km depuis {trip.steps[0]?.lieu || 'le départ'}
+                  km depuis {trip.startPoint || trip.steps[0]?.lieu || 'le départ'}
                 </div>
               </div>
             )}
