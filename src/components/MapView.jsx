@@ -33,31 +33,30 @@ export default function MapView({ trip, mode, activeStepId, onStepClick, onMapCl
     }
   }, [trip.mapTilerKey])
 
-  // ── Update markers ──
+  // ── Update markers — visites appear on map but DON'T affect route ──
   const updateMarkers = useCallback(() => {
     if (!mapRef.current) return
 
-    // Remove old markers
     markersRef.current.forEach((m) => m.remove())
     markersRef.current = []
 
     trip.steps.forEach((s) => {
+      if (!s.lat || !s.lng) return
       const color = typeColor(s.type)
       const isActive = s.id === activeStepId
       const size = s.type === 'nuitee' ? 16 : s.type === 'visite' ? 12 : 9
 
-      // Main marker element
       const el = document.createElement('div')
-el.style.cssText = `
+      el.style.cssText = `
         width: ${size}px; height: ${size}px; border-radius: 50%;
         background: ${C.bg}; border: 2px solid ${color};
         cursor: pointer;
         box-shadow: 0 0 ${isActive ? 16 : 8}px ${color}66;
         transition: box-shadow 0.3s;
+        position: relative;
       `
       if (isActive) el.classList.add('marker-pulse')
 
-      // Inner dot for nuitée
       if (s.type === 'nuitee') {
         const inner = document.createElement('div')
         inner.style.cssText = `
@@ -69,18 +68,9 @@ el.style.cssText = `
         el.appendChild(inner)
       }
 
-      el.addEventListener('click', (e) => {
-        e.stopPropagation()
-        onStepClick(s.id)
-      })
-
-      // Hover effect
-      el.addEventListener('mouseenter', () => {
-         el.style.boxShadow = `0 0 20px ${color}88`
-      })
-      el.addEventListener('mouseleave', () => {
-         el.style.boxShadow = `0 0 ${isActive ? 16 : 8}px ${color}66`
-      })
+      el.addEventListener('click', (e) => { e.stopPropagation(); onStepClick(s.id) })
+      el.addEventListener('mouseenter', () => { el.style.boxShadow = `0 0 20px ${color}88` })
+      el.addEventListener('mouseleave', () => { el.style.boxShadow = `0 0 ${isActive ? 16 : 8}px ${color}66` })
 
       const marker = new maplibregl.Marker({ element: el, anchor: 'center' })
         .setLngLat([s.lng, s.lat])
@@ -97,14 +87,8 @@ el.style.cssText = `
             cursor: pointer; box-shadow: 0 0 6px ${color}44;
           `
           pel.title = p.name
-
-          // Tooltip on hover
-          pel.addEventListener('mouseenter', () => {
-            pel.style.opacity = '1'
-          })
-          pel.addEventListener('mouseleave', () => {
-            pel.style.opacity = '0.6'
-          })
+          pel.addEventListener('mouseenter', () => { pel.style.opacity = '1' })
+          pel.addEventListener('mouseleave', () => { pel.style.opacity = '0.6' })
 
           const pm = new maplibregl.Marker({ element: pel, anchor: 'center' })
             .setLngLat([p.lng, p.lat])
@@ -118,21 +102,16 @@ el.style.cssText = `
   useEffect(() => {
     const map = mapRef.current
     if (!map) return
-
-    if (map.isStyleLoaded()) {
-      updateMarkers()
-    } else {
-      map.on('load', updateMarkers)
-    }
+    if (map.isStyleLoaded()) updateMarkers()
+    else map.on('load', updateMarkers)
   }, [updateMarkers])
 
-  // ── Route line ──
+  // ── Route line (visites already excluded upstream in App.jsx) ──
   useEffect(() => {
     const map = mapRef.current
     if (!map) return
 
     const addRoute = () => {
-      // Remove existing route
       if (map.getLayer('route-line')) map.removeLayer('route-line')
       if (map.getSource('route')) map.removeSource('route')
 
@@ -150,19 +129,13 @@ el.style.cssText = `
             'line-width': 2.5,
             'line-opacity': 0.8,
           },
-          layout: {
-            'line-cap': 'round',
-            'line-join': 'round',
-          },
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
         })
       }
     }
 
-    if (map.isStyleLoaded()) {
-      addRoute()
-    } else {
-      map.on('load', addRoute)
-    }
+    if (map.isStyleLoaded()) addRoute()
+    else map.on('load', addRoute)
   }, [routeGeoJSON])
 
   // ── Fly to active step ──
@@ -170,19 +143,13 @@ el.style.cssText = `
     if (!mapRef.current || !activeStepId) return
     const s = trip.steps.find((s) => s.id === activeStepId)
     if (s) {
-      const hasPois = s.pois?.length > 0
       mapRef.current.flyTo({
         center: [s.lng, s.lat],
-        zoom: hasPois ? 13 : 8,
+        zoom: s.pois?.length > 0 ? 13 : 8,
         duration: 1200,
       })
     }
   }, [activeStepId, trip.steps])
 
-  return (
-    <div
-      ref={containerRef}
-      style={{ width: '100%', height: '100%' }}
-    />
-  )
+  return <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
 }

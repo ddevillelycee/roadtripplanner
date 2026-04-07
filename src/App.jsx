@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
-import { C, STEP_TYPES, uid, typeColor } from './utils/constants'
-import { fetchRoute, formatDuration } from './utils/routing'
+import { C, STEP_TYPES, uid, makeStep, typeColor } from './utils/constants'
+import { fetchRoute, fetchSegmentDistances, formatDuration } from './utils/routing'
 import { generateExportHTML } from './utils/exportHTML'
 import { DEFAULT_TRIP } from './data/demoTrip'
 import MapView from './components/MapView'
@@ -21,7 +21,6 @@ function TripSettings({ trip, onChange }) {
       <Input label="Sous-titre" value={trip.subtitle} onChange={(v) => upd('subtitle', v)} />
       <Input label="Dates (affichage)" value={trip.dates} onChange={(v) => upd('dates', v)} />
       <Input label="Point de départ" value={trip.startPoint || ''} onChange={(v) => upd('startPoint', v)} placeholder="Ex : Saujon" />
-      <Input label="Distance totale" value={trip.totalKm} onChange={(v) => upd('totalKm', v)} />
       <Input label="Clé MapTiler" value={trip.mapTilerKey} onChange={(v) => upd('mapTilerKey', v)} placeholder="Votre clé MapTiler" />
 
       <div style={{ paddingTop: 8, borderTop: '1px solid rgba(255,255,255,0.06)', marginTop: 4 }}>
@@ -45,7 +44,6 @@ function TripSettings({ trip, onChange }) {
 // MAIN APP
 // ═══════════════════════════════════════
 export default function App() {
-  // ── State ──
   const [trip, setTrip] = useState(() => {
     try {
       const saved = localStorage.getItem('roadtrip-data')
@@ -54,30 +52,31 @@ export default function App() {
       return DEFAULT_TRIP
     }
   })
-  const [mode, setMode] = useState('edit') // 'edit' | 'present'
+  const [mode, setMode] = useState('edit')
   const [activeStepId, setActiveStepId] = useState(null)
   const [editingStepId, setEditingStepId] = useState(null)
   const [routeGeoJSON, setRouteGeoJSON] = useState(null)
   const [routeInfo, setRouteInfo] = useState(null)
   const [routeLoading, setRouteLoading] = useState(false)
+  const [segmentKms, setSegmentKms] = useState([]) // km per step (null for visites)
+  const [segmentLoading, setSegmentLoading] = useState(false)
   const [addingPoi, setAddingPoi] = useState(false)
-  const [sidebarTab, setSidebarTab] = useState('steps') // 'steps' | 'settings'
+  const [sidebarTab, setSidebarTab] = useState('steps')
 
-  // ── Persist to localStorage ──
+  // ── Persist ──
   useEffect(() => {
-    try {
-      localStorage.setItem('roadtrip-data', JSON.stringify(trip))
-    } catch (e) {
-      console.warn('Failed to persist trip data:', e)
-    }
+    try { localStorage.setItem('roadtrip-data', JSON.stringify(trip)) }
+    catch (e) { console.warn('Failed to persist:', e) }
   }, [trip])
 
-  // ── Route calculation ──
+  // ── Route calculation — exclude "visite" steps ──
   const calcRoute = useCallback(async () => {
-    if (trip.steps.length < 2) return
+    const routingSteps = trip.steps.filter((s) => s.type !== 'visite' && s.lat && s.lng)
+    if (routingSteps.length < 2) return
     setRouteLoading(true)
+    setSegmentLoading(true)
     try {
-      const coords = trip.steps.map((s) => [s.lat, s.lng])
+      const coords = routingSteps.map((s) => [s.lat, s.lng])
       const result = await fetchRoute(coords, trip.mapTilerKey)
       if (result) {
         setRouteGeoJSON(result.geometry)
@@ -86,20 +85,26 @@ export default function App() {
           duration: result.duration,
         })
       } else {
-        alert('Impossible de calculer l\'itinéraire. Vérifiez les coordonnées et réessayez.')
+        alert("Impossible de calculer l'itinéraire. Vérifiez les coordonnées.")
       }
     } catch (e) {
-      console.error('Route calculation error:', e)
+      console.error('Route error:', e)
     }
     setRouteLoading(false)
+
+    // Segment distances
+    try {
+      const segs = await fetchSegmentDistances(trip.steps, trip.mapTilerKey)
+      setSegmentKms(segs)
+    } catch (e) {
+      console.error('Segment error:', e)
+    }
+    setSegmentLoading(false)
   }, [trip.steps, trip.mapTilerKey])
 
-  // ── Step CRUD operations ──
+  // ── CRUD ──
   const updateStep = (updatedStep) => {
-    setTrip((t) => ({
-      ...t,
-      steps: t.steps.map((s) => (s.id === updatedStep.id ? updatedStep : s)),
-    }))
+    setTrip((t) => ({ ...t, steps: t.steps.map((s) => (s.id === updatedStep.id ? updatedStep : s)) }))
   }
 
   const deleteStep = (id) => {
@@ -111,33 +116,16 @@ export default function App() {
 
   const addStep = () => {
     const lastStep = trip.steps[trip.steps.length - 1]
-    const newStep = {
-      id: uid(),
+    const newStep = makeStep({
       lat: lastStep ? lastStep.lat + 0.5 : 44.0,
       lng: lastStep ? lastStep.lng + 0.5 : 3.0,
-      type: 'halte',
-      lieu: 'Nouvelle étape',
-      pays: '',
-      date: '',
-      title: '',
-      desc: '',
-      km: '',
-      kmsub: '',
-      tags: [],
-      img: '',
-      kmTotal: 0,
-      hotel: '',
-      nightCost: 0,
-      activities: [],
-      pois: [],
-    }
+    })
     setTrip((t) => ({ ...t, steps: [...t.steps, newStep] }))
     setEditingStepId(newStep.id)
     setActiveStepId(newStep.id)
     setSidebarTab('steps')
   }
 
-  // ── Move step up/down ──
   const moveStep = (id, direction) => {
     setTrip((t) => {
       const idx = t.steps.findIndex((s) => s.id === id)
@@ -150,10 +138,10 @@ export default function App() {
     })
   }
 
-  // ── Map click handler (for POI placement) ──
+  // ── Map click → POI ──
   const handleMapClick = (coords) => {
     if (addingPoi && editingStepId) {
-      const name = prompt('Nom du point d\'intérêt :')
+      const name = prompt("Nom du point d'intérêt :")
       if (name) {
         const step = trip.steps.find((s) => s.id === editingStepId)
         if (step) {
@@ -209,8 +197,9 @@ export default function App() {
             setEditingStepId(null)
             setRouteGeoJSON(null)
             setRouteInfo(null)
+            setSegmentKms([])
           } else {
-            alert('Format de fichier invalide : le JSON doit contenir un tableau "steps".')
+            alert('Format invalide : le JSON doit contenir un tableau "steps".')
           }
         } catch {
           alert('Erreur de lecture du fichier JSON.')
@@ -224,35 +213,19 @@ export default function App() {
   // ── Derived ──
   const activeStep = trip.steps.find((s) => s.id === activeStepId)
   const editingStep = trip.steps.find((s) => s.id === editingStepId)
-
-  // ── Count by type ──
   const nuitees = trip.steps.filter((s) => s.type === 'nuitee').length
   const haltes = trip.steps.filter((s) => s.type === 'halte').length
   const visites = trip.steps.filter((s) => s.type === 'visite').length
 
-  // ── Cost calculations ──
-  const maxKmTotal = Math.max(...trip.steps.map((s) => s.kmTotal || 0), 0)
-  const fuelCostTotal = (trip.fuelPrice > 0 && trip.fuelConsumption > 0 && maxKmTotal > 0)
-    ? maxKmTotal * (trip.fuelConsumption / 100) * trip.fuelPrice
-    : 0
-  const accommodationCost = trip.steps
-    .filter((s) => s.type === 'nuitee')
-    .reduce((sum, s) => sum + (parseFloat(s.nightCost) || 0), 0)
-
-  // ── Sort steps by date ──
-  const sortByDate = () => {
-    setTrip((t) => ({
-      ...t,
-      steps: [...t.steps].sort((a, b) => (a.date || '').localeCompare(b.date || '')),
-    }))
-  }
+  // fuel cost per segment
+  const fuelCostPerKm = trip.fuelPrice > 0 && trip.fuelConsumption > 0
+    ? (trip.fuelPrice * trip.fuelConsumption) / 100
+    : null
 
   return (
     <div style={{ width: '100vw', height: '100vh', display: 'flex', fontFamily: "'Jost', system-ui, sans-serif", background: C.bg, color: C.text, overflow: 'hidden' }}>
 
-      {/* ════════════════════════════════════════
-          LEFT SIDEBAR — Edit mode only
-          ════════════════════════════════════════ */}
+      {/* ════ LEFT SIDEBAR ════ */}
       {mode === 'edit' && (
         <div style={{
           width: 370, minWidth: 370, height: '100%',
@@ -273,7 +246,6 @@ export default function App() {
             <div style={{ fontSize: 10, color: C.textDim, letterSpacing: '0.1em' }}>
               {trip.subtitle} · {trip.dates}
             </div>
-            {/* Stats */}
             <div style={{ display: 'flex', gap: 12, marginTop: 8 }}>
               {[
                 { n: nuitees, label: 'nuitées', color: C.nuitee },
@@ -289,10 +261,7 @@ export default function App() {
 
           {/* Tabs */}
           <div style={{ display: 'flex', borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
-            {[
-              { key: 'steps', label: 'Étapes' },
-              { key: 'settings', label: 'Paramètres' },
-            ].map((tab) => (
+            {[{ key: 'steps', label: 'Étapes' }, { key: 'settings', label: 'Paramètres' }].map((tab) => (
               <button
                 key={tab.key}
                 onClick={() => setSidebarTab(tab.key)}
@@ -303,8 +272,7 @@ export default function App() {
                   color: sidebarTab === tab.key ? C.accent : C.textDim,
                   background: 'none', border: 'none', cursor: 'pointer',
                   borderBottom: sidebarTab === tab.key ? `2px solid ${C.accent}` : '2px solid transparent',
-                  fontFamily: "'Jost', sans-serif",
-                  transition: 'all 0.2s',
+                  fontFamily: "'Jost', sans-serif", transition: 'all 0.2s',
                 }}
               >
                 {tab.label}
@@ -312,71 +280,34 @@ export default function App() {
             ))}
           </div>
 
-          {/* Sidebar content */}
+          {/* Content */}
           <div style={{ flex: 1, overflowY: 'auto', padding: '8px 14px' }}>
 
-            {/* ── Settings tab ── */}
+            {/* ── Settings ── */}
             {sidebarTab === 'settings' && (
               <>
                 <TripSettings trip={trip} onChange={setTrip} />
-
-                {/* Cost summary */}
-                {(fuelCostTotal > 0 || accommodationCost > 0) && (
-                  <div style={{
-                    marginTop: 12, padding: '12px 14px',
-                    background: C.accentGlow, borderRadius: 6,
-                    border: '1px solid rgba(91,155,213,0.2)',
-                    display: 'flex', flexDirection: 'column', gap: 6,
-                  }}>
-                    <div style={{ fontSize: 10, letterSpacing: '0.12em', textTransform: 'uppercase', color: C.textDim, fontWeight: 200 }}>
-                      Estimation des coûts
-                    </div>
-                    {fuelCostTotal > 0 && (
-                      <div style={{ fontSize: 12, color: C.text }}>
-                        ⛽ Carburant : <span style={{ color: C.accent, fontWeight: 400 }}>{fuelCostTotal.toFixed(2)} €</span>
-                        <span style={{ fontSize: 10, color: C.textDim, marginLeft: 6 }}>
-                          ({maxKmTotal} km · {trip.fuelConsumption} L/100 · {trip.fuelPrice} €/L)
-                        </span>
-                      </div>
-                    )}
-                    {accommodationCost > 0 && (
-                      <div style={{ fontSize: 12, color: C.text }}>
-                        🏨 Hébergement : <span style={{ color: C.nuitee, fontWeight: 400 }}>{accommodationCost.toFixed(2)} €</span>
-                        <span style={{ fontSize: 10, color: C.textDim, marginLeft: 6 }}>
-                          ({nuitees} nuit{nuitees > 1 ? 's' : ''})
-                        </span>
-                      </div>
-                    )}
-                    {fuelCostTotal > 0 && accommodationCost > 0 && (
-                      <div style={{
-                        fontSize: 13, color: C.text, fontWeight: 400,
-                        paddingTop: 6, borderTop: '1px solid rgba(91,155,213,0.2)',
-                      }}>
-                        Total estimé : <span style={{ color: C.accent }}>{(fuelCostTotal + accommodationCost).toFixed(2)} €</span>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <div style={{
-                  display: 'flex', flexDirection: 'column', gap: 8,
-                  marginTop: 16, paddingTop: 16,
-                  borderTop: '1px solid rgba(255,255,255,0.06)',
-                }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 16, paddingTop: 16, borderTop: '1px solid rgba(255,255,255,0.06)' }}>
                   <div style={{ fontSize: 10, letterSpacing: '0.12em', textTransform: 'uppercase', color: C.textDim, fontWeight: 200, marginBottom: 4 }}>
                     Itinéraire & Export
                   </div>
 
                   <Btn onClick={calcRoute} style={{ width: '100%', justifyContent: 'center' }}>
-                    <IconMap /> {routeLoading ? 'Calcul en cours...' : 'Calculer l\'itinéraire routier'}
+                    <IconMap /> {routeLoading ? 'Calcul en cours...' : "Calculer l'itinéraire routier"}
                   </Btn>
 
+                  {segmentLoading && (
+                    <div style={{ fontSize: 10, color: C.textDim, textAlign: 'center' }}>
+                      Calcul des distances par étape…
+                    </div>
+                  )}
+
                   {routeInfo && (
-                    <div style={{
-                      fontSize: 12, color: C.accent, textAlign: 'center',
-                      padding: '8px 12px', background: C.accentGlow, borderRadius: 4,
-                    }}>
+                    <div style={{ fontSize: 12, color: C.accent, textAlign: 'center', padding: '8px 12px', background: C.accentGlow, borderRadius: 4 }}>
                       🛣️ {routeInfo.distance.toLocaleString('fr-FR')} km · ⏱️ {formatDuration(routeInfo.duration)}
+                      <div style={{ fontSize: 10, color: C.textDim, marginTop: 2 }}>
+                        (visites exclues de l'itinéraire)
+                      </div>
                     </div>
                   )}
 
@@ -401,6 +332,7 @@ export default function App() {
                         setEditingStepId(null)
                         setRouteGeoJSON(null)
                         setRouteInfo(null)
+                        setSegmentKms([])
                       }
                     }} style={{ width: '100%', justifyContent: 'center', opacity: 0.6 }}>
                       Réinitialiser (démo San Remo)
@@ -410,11 +342,10 @@ export default function App() {
               </>
             )}
 
-            {/* ── Steps tab ── */}
+            {/* ── Steps ── */}
             {sidebarTab === 'steps' && (
               <>
                 {editingStepId && editingStep ? (
-                  /* Step editor */
                   <div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 0', borderBottom: '1px solid rgba(255,255,255,0.06)', marginBottom: 4 }}>
                       <button
@@ -424,12 +355,10 @@ export default function App() {
                         ← Retour
                       </button>
                       <span style={{ fontSize: 14, fontWeight: 400, flex: 1 }}>{editingStep.lieu}</span>
-                      {/* Move buttons */}
                       <Btn small variant="ghost" onClick={() => moveStep(editingStep.id, -1)} style={{ padding: '3px 6px', fontSize: 10 }}>↑</Btn>
                       <Btn small variant="ghost" onClick={() => moveStep(editingStep.id, 1)} style={{ padding: '3px 6px', fontSize: 10 }}>↓</Btn>
                     </div>
 
-                    {/* POI add button */}
                     <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
                       <Btn small variant={addingPoi ? 'primary' : 'ghost'} onClick={() => setAddingPoi(!addingPoi)}>
                         📌 {addingPoi ? 'Cliquez sur la carte...' : 'Ajouter un POI sur la carte'}
@@ -441,34 +370,23 @@ export default function App() {
                       onChange={updateStep}
                       onClose={() => setEditingStepId(null)}
                       onDelete={() => deleteStep(editingStep.id)}
+                      mapTilerKey={trip.mapTilerKey}
                     />
                   </div>
                 ) : (
-                  /* Step list */
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                    <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '6px 0 2px' }}>
-                      <Btn small variant="ghost" onClick={sortByDate} style={{ fontSize: 10 }}>
-                        📅 Trier par date
-                      </Btn>
-                    </div>
                     {trip.steps.map((s, idx) => {
-                      const prevKm = idx > 0 ? (trip.steps[idx - 1].kmTotal || 0) : 0
-                      const segKm = (s.kmTotal || 0) - prevKm
-                      const segFuelCost = (trip.fuelPrice > 0 && trip.fuelConsumption > 0 && segKm > 0)
-                        ? (segKm * (trip.fuelConsumption / 100) * trip.fuelPrice).toFixed(2)
-                        : null
+                      const segKm = segmentKms[idx] ?? null
+                      const fuelCost = fuelCostPerKm && segKm ? Math.round(segKm * fuelCostPerKm) : null
                       return (
                         <StepCard
                           key={s.id}
                           step={s}
                           isActive={s.id === activeStepId}
-                          segmentKm={segKm > 0 ? segKm : null}
-                          segmentFuelCost={segFuelCost}
                           onClick={() => setActiveStepId(s.id === activeStepId ? null : s.id)}
-                          onEdit={() => {
-                            setEditingStepId(s.id)
-                            setActiveStepId(s.id)
-                          }}
+                          onEdit={() => { setEditingStepId(s.id); setActiveStepId(s.id) }}
+                          segmentKm={segKm}
+                          segmentFuelCost={fuelCost}
                         />
                       )
                     })}
@@ -485,9 +403,7 @@ export default function App() {
         </div>
       )}
 
-      {/* ════════════════════════════════════════
-          MAP AREA
-          ════════════════════════════════════════ */}
+      {/* ════ MAP ════ */}
       <div style={{ flex: 1, position: 'relative' }}>
         <MapView
           trip={trip}
@@ -498,10 +414,9 @@ export default function App() {
           routeGeoJSON={routeGeoJSON}
         />
 
-        {/* ── Presentation mode overlays ── */}
+        {/* Presentation overlays */}
         {mode === 'present' && (
           <>
-            {/* Title block */}
             <div style={{
               position: 'absolute', top: '3%', left: '3%', zIndex: 20,
               pointerEvents: 'none', background: 'rgba(10,14,26,0.85)',
@@ -515,25 +430,9 @@ export default function App() {
                 {trip.title}
               </div>
               <div style={{ fontSize: 9, letterSpacing: '0.16em', textTransform: 'uppercase', color: 'rgba(140,180,230,0.4)', fontWeight: 200, marginTop: 4 }}>
-                {trip.dates} · {trip.totalKm}
+                {trip.dates}
               </div>
             </div>
-
-            {/* Km counter */}
-            {activeStep && (
-              <div style={{
-                position: 'absolute', bottom: '4%', left: '3%', zIndex: 20,
-                pointerEvents: 'none', background: 'rgba(10,14,26,0.85)',
-                padding: '8px 14px', borderRadius: 5,
-              }}>
-                <div style={{ fontFamily: fontSerif, fontSize: 'clamp(22px, 3.2vw, 40px)', color: C.accent, fontWeight: 300, lineHeight: 1 }}>
-                  {activeStep.kmTotal > 0 ? `${activeStep.kmTotal.toLocaleString('fr-FR')} km` : '—'}
-                </div>
-                <div style={{ fontSize: 8, letterSpacing: '0.18em', textTransform: 'uppercase', color: C.textVDim, fontWeight: 200 }}>
-                  km depuis {trip.startPoint || trip.steps[0]?.lieu || 'le départ'}
-                </div>
-              </div>
-            )}
 
             {/* Legend */}
             <div style={{
@@ -551,19 +450,27 @@ export default function App() {
               ))}
             </div>
 
-            {/* Back to edit */}
             <div style={{ position: 'absolute', top: '3%', right: '3%', zIndex: 40 }}>
               <Btn variant="ghost" small onClick={() => setMode('edit')} style={{ background: 'rgba(10,14,26,0.85)' }}>
                 <IconEdit /> Éditer
               </Btn>
             </div>
 
-            {/* Detail panel */}
-            <DetailPanel step={activeStep} isOpen={!!activeStepId} onClose={() => setActiveStepId(null)} />
+            <DetailPanel
+              step={activeStep}
+              isOpen={!!activeStepId}
+              onClose={() => setActiveStepId(null)}
+              segmentKm={activeStep ? segmentKms[trip.steps.findIndex(s => s.id === activeStep.id)] : null}
+              segmentFuelCost={
+                activeStep && fuelCostPerKm && segmentKms[trip.steps.findIndex(s => s.id === activeStep.id)]
+                  ? Math.round(segmentKms[trip.steps.findIndex(s => s.id === activeStep.id)] * fuelCostPerKm)
+                  : null
+              }
+            />
           </>
         )}
 
-        {/* ── Edit mode: mini info tooltip ── */}
+        {/* Edit mode tooltip */}
         {mode === 'edit' && activeStep && !editingStepId && (
           <div style={{
             position: 'absolute', bottom: 20, left: 20, zIndex: 20,
@@ -572,30 +479,23 @@ export default function App() {
             maxWidth: 300, backdropFilter: 'blur(4px)',
           }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
-              <div style={{
-                width: 8, height: 8, borderRadius: '50%',
-                background: typeColor(activeStep.type),
-              }} />
-              <div style={{ fontSize: 15, fontWeight: 400, color: C.text }}>
-                {activeStep.lieu}
-              </div>
+              <div style={{ width: 8, height: 8, borderRadius: '50%', background: typeColor(activeStep.type) }} />
+              <div style={{ fontSize: 15, fontWeight: 400, color: C.text }}>{activeStep.lieu}</div>
             </div>
             <div style={{ fontSize: 11, color: C.textDim }}>{activeStep.date}</div>
             {activeStep.title && (
-              <div style={{ fontSize: 11, color: C.textDim, marginTop: 2, fontStyle: 'italic' }}>
-                {activeStep.title}
-              </div>
+              <div style={{ fontSize: 11, color: C.textDim, marginTop: 2, fontStyle: 'italic' }}>{activeStep.title}</div>
             )}
             {activeStep.hotel && (
               <div style={{ fontSize: 10, color: C.halte, marginTop: 4 }}>🏨 {activeStep.hotel}</div>
             )}
-            {activeStep.km && (
-              <div style={{ fontSize: 10, color: C.accent, marginTop: 2 }}>🛣️ {activeStep.km}</div>
+            {activeStep.type === 'visite' && (
+              <div style={{ fontSize: 10, color: C.visite, marginTop: 4, opacity: 0.7 }}>📍 Visite · non incluse dans l'itinéraire routier</div>
             )}
           </div>
         )}
 
-        {/* ── POI placement indicator ── */}
+        {/* POI indicator */}
         {addingPoi && (
           <div style={{
             position: 'absolute', top: 12, left: '50%', transform: 'translateX(-50%)',

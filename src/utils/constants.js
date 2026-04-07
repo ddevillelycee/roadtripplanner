@@ -27,6 +27,31 @@ export const typeIcon = (t) => STEP_TYPES.find((s) => s.value === t)?.icon || '�
 // ── Unique ID generator ──
 export const uid = () => Math.random().toString(36).slice(2, 10)
 
+// ── Default step shape (centralised) ──
+export const makeStep = (overrides = {}) => ({
+  id: uid(),
+  lat: 44.0,
+  lng: 3.0,
+  type: 'halte',
+  lieu: 'Nouvelle étape',
+  pays: '',
+  date: '',
+  title: '',
+  desc: '',
+  tags: [],
+  img: '',
+  hotel: '',
+  nightCost: 0,
+  duration: 1,        // nuitées multi-jours : nombre de nuits
+  subSteps: [],       // [{ date: 'YYYY-MM-DD', activities: ['...'] }]
+  activities: [],
+  pois: [],
+  ...overrides,
+})
+
+// ── Empty sub-step (1 jour d'une nuitée multi-jours) ──
+export const makeSubStep = (date = '') => ({ id: uid(), date, activities: [] })
+
 // ── Date formatter (ISO YYYY-MM-DD → French display) ──
 export function formatDateFR(dateStr) {
   if (!dateStr) return ''
